@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Créer la base CelebrityMatch AI</title>
+<style>
+  :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;max-width:1100px;margin:0 auto;padding:2rem 1rem;background:#14122b;color:#eee}
+  h1,h2,h3{line-height:1.2}button,input,textarea,select{font:inherit}button{padding:.7rem 1rem;border:0;border-radius:.7rem;background:#7164ef;color:#fff;cursor:pointer}button:disabled{opacity:.5}input,textarea,select{width:100%;padding:.6rem;border:1px solid #555575;border-radius:.5rem;background:#1e1b3c;color:#fff}textarea{min-height:9rem}
+  code{background:#ffffff1a;padding:.1rem .3rem;border-radius:.3rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem}.panel{padding:1rem;border:1px solid #3b385e;border-radius:.9rem;background:#1a1734}.row{display:flex;gap:.7rem;align-items:flex-end}.row>*{flex:1}.actions{display:flex;gap:.7rem;flex-wrap:wrap;margin:1rem 0}
+  #log{list-style:none;padding:0;max-height:14rem;overflow:auto}.ok{color:#75dc9b}.bad{color:#ff9b9b}.muted{color:#aaa8c4}.candidate{border:1px solid #4c496e;border-radius:.8rem;padding:.8rem}.candidate img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:.5rem}.candidate label{display:flex;gap:.5rem;align-items:flex-start;margin:.7rem 0}.candidate input[type=checkbox]{width:20px;height:20px}.candidate a{color:#bdb5ff}.danger{color:#ff9b9b}
+</style>
+</head>
+<body>
+<h1>Constitution et validation de la base</h1>
+<p class="muted">Les sources automatiques sont limitées à Wikimedia Commons. Chaque image doit avoir une licence libre identifiable. Les fichiers rejetés ne sont jamais ajoutés.</p>
+
+<div class="grid">
+  <section class="panel">
+    <h2>1. Ajouter des personnalités</h2>
+    <label>Presets (une catégorie et un nom par ligne)<textarea id="presets">Acteur|Leonardo DiCaprio
+Acteur|Brad Pitt
+Actrice|Natalie Portman
+Actrice|Emma Watson
+Chanteur|Ed Sheeran
+Chanteuse|Taylor Swift
+Sportif|Lionel Messi
+Sportif|Roger Federer
+Influenceur|MrBeast
+Personnalité publique|Greta Thunberg</textarea></label>
+    <div class="actions"><button id="auto">Constituer depuis Wikimedia Commons</button></div>
+  </section>
+  <section class="panel">
+    <h2>2. Importer des fichiers locaux</h2>
+    <p>Nommer chaque fichier <code>Prénom Nom.jpg</code>, avec <code>Prénom Nom 2.jpg</code> pour les variantes.</p>
+    <input id="files" type="file" accept="image/*" multiple>
+    <label>Base existante à compléter (JSON)<input id="existing" type="file" accept="application/json,.json"></label>
+    <div class="row"><label>Catégorie<select id="category"><option>Acteur</option><option>Actrice</option><option>Chanteur</option><option>Chanteuse</option><option>Sportif</option><option>Sportive</option><option>Influenceur</option><option>Personnalité publique</option></select></label></div>
+    <div class="actions"><button id="go">Analyser les fichiers locaux</button></div>
+  </section>
+</div>
+
+<section class="panel" style="margin-top:1rem">
+  <h2>3. Validation</h2>
+  <p id="validationSummary" class="muted">Aucune candidate validée.</p>
+  <div id="candidates" class="grid"></div>
+</section>
+
+<div class="actions">
+  <button id="removeRejected">Retirer les candidats refusés</button>
+  <button id="dl" disabled>Télécharger celebrities.json</button>
+</div>
+<h2>Journal</h2>
+<ul id="log"></ul>
+
+<script type="module">
+import { loadFaceApi, loadImage, detectFacesFallback } from "../js/engines/face-config.js";
+import { detectFacesRobust } from "../js/engines/face-detection.js";
+import { toImage } from "../js/image.js";
+import { computeEyeProfile } from "../js/engines/eyes.js";
+
+const $ = id => document.getElementById(id);
+const log = (text, cls = "") => { const li=document.createElement("li"); li.textContent=text; li.className=cls; $("log").prepend(li); };
+const slug = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+const nameOf = f => f.name.replace(/\.[^.]+$/,"").replace(/_/g," ").replace(/\s*(\(\d+\)|\d+)$/,"").trim();
+
+const db = new Map();
+const candidates = [];
+
+$("existing").addEventListener("change",async e=>{
+  const file=e.target.files?.[0];
+  if(!file) return;
+  try {
+    const entries=await file.text().then(JSON.parse);
+    if(!Array.isArray(entries)) throw new Error("le JSON doit être un tableau");
+    let loaded=0;
+    for(const entry of entries) {
+      if(!entry?.id || !entry?.name || !Array.isArray(entry.descriptors) || !entry.descriptors.length) continue;
+      db.set(entry.id,{...entry,descriptors:[...entry.descriptors],eyes:[...(entry.eyes||[])],photos:[...(entry.photos||[])]});
+      loaded++;
+    }
+    log(`✓ Base existante chargée : ${loaded} personnalité(s)`,"ok");
+    refreshSummary();
+  } catch(error) { log(`✗ Impossible de charger la base : ${error.message}`,"bad"); }
+});
+
+function validatedEntries() {
+  return [...db.values()].filter(entry => entry.descriptors?.length);
+}
+function refreshSummary() {
+  const entries = validatedEntries();
+  const count = entries.reduce((n,e)=>n+e.descriptors.length,0);
+  $("validationSummary").textContent = `${entries.length} personnalité(s), ${count} portrait(s) validé(s).`;
+  $("dl").disabled = entries.length === 0;
+}
+
+function getEntry(name, category) {
+  const id = slug(name);
+  if (!db.has(id)) db.set(id, {
+    id, name, category, description:"",
+    photos:[], descriptors:[], eyes:[],
+    model:"face-api face-recognition-net 128d",
+    modelVersion:"1.7.13",
+    generatedAt:new Date().toISOString()
+  });
+  return db.get(id);
+}
+
+async function addCandidate(file, name, category, source = null) {
+  const img = await toImage(file);
+  const api = await loadFaceApi();
+  const imageElement = await loadImage(img.dataUrl);
+  const detection = await detectFacesRobust(api, imageElement, detectFacesFallback);
+  const faces = detection.faces;
+  if (faces.length !== 1) throw new Error(faces.length ? `${faces.length} visages détectés` : "aucun visage détecté");
+  const face = faces[0];
+  const box = face.box;
+  if (box.width < 80 || face.faceScore < 0.42) throw new Error("visage trop petit ou détection incertaine");
+
+  const candidate = {
+    name, category, file, img,
+    descriptor:Array.from(face.descriptor,x=>Math.round(x*1e5)/1e5),
+    eyes:computeEyeProfile(face.landmarks.positions),
+    faceScore:face.faceScore,
+    source
+  };
+  candidate.approved = false;
+  candidates.push(candidate);
+  renderCandidate(candidate);
+  return candidate;
+}
+
+function renderCandidate(candidate) {
+  const card=document.createElement("article");
+  card.className="candidate";
+  card.innerHTML=`<img alt=""><h3></h3><p class="muted"></p>
+    <label><input type="checkbox"><span>Valider ce portrait et l’ajouter à la base</span></label>
+    ${candidate.source?.descriptionUrl ? `<p><a target="_blank" rel="noopener noreferrer">Voir la source et la licence</a></p>` : ""}
+    <p class="danger candidateError" hidden></p>`;
+  card.querySelector("img").src=candidate.img.dataUrl;
+  card.querySelector("h3").textContent=candidate.name;
+  card.querySelector("p").textContent=`${candidate.category} · détection ${(candidate.faceScore*100).toFixed(0)} % · ${candidate.source?.licenseShortName || "source locale à documenter"}`;
+  const link=card.querySelector("a");
+  if(link) link.href=candidate.source.descriptionUrl;
+  card.querySelector("input").addEventListener("change",e=>{
+    candidate.approved=e.target.checked;
+    if(candidate.approved) commitCandidate(candidate);
+    else removeCandidate(candidate);
+  });
+  $("candidates").append(card);
+  candidate.card=card;
+}
+
+function commitCandidate(candidate) {
+  const entry=getEntry(candidate.name,candidate.category);
+  if(entry.descriptors.length >= 6) {
+    candidate.approved=false;
+    candidate.card.querySelector("input").checked=false;
+    candidate.card.querySelector(".candidateError").textContent="Limite de 6 portraits par personne atteinte.";
+    candidate.card.querySelector(".candidateError").hidden=false;
+    return;
+  }
+  const duplicate=entry.descriptors.some(existing=>{
+    let s=0; for(let i=0;i<existing.length;i++){const d=existing[i]-candidate.descriptor[i];s+=d*d;} return Math.sqrt(s)<0.18;
+  });
+  if(duplicate) {
+    candidate.approved=false;
+    candidate.card.querySelector("input").checked=false;
+    candidate.card.querySelector(".candidateError").textContent="Portrait très proche d’un portrait déjà validé.";
+    candidate.card.querySelector(".candidateError").hidden=false;
+    return;
+  }
+  entry.descriptors.push(candidate.descriptor);
+  entry.eyes.push(candidate.eyes);
+  entry.photos.push({
+    fileName:candidate.file.name,
+    license:candidate.source?.licenseShortName || "À documenter avant publication",
+    descriptionUrl:candidate.source?.descriptionUrl || null,
+    attribution:candidate.source?.attribution || null,
+    credit:candidate.source?.artist || null
+  });
+  candidate.card.querySelector(".candidateError").hidden=true;
+  log(`✓ Validé : ${candidate.name}`, "ok");
+  refreshSummary();
+}
+
+function removeCandidate(candidate) {
+  const entry=db.get(slug(candidate.name));
+  if(!entry) return refreshSummary();
+  const photoIndex=entry.photos.findIndex(p=>p.fileName===candidate.file.name);
+  if(photoIndex>=0) {
+    entry.photos.splice(photoIndex,1);
+    entry.descriptors.splice(photoIndex,1);
+    entry.eyes.splice(photoIndex,1);
+  }
+  if(!entry.descriptors.length) db.delete(slug(candidate.name));
+  refreshSummary();
+}
+
+async function fetchCommonsCategory(name) {
+  const category=`Category:${name.replace(/ /g,"_")}`;
+  const params=new URLSearchParams({
+    action:"query",generator:"categorymembers",gcmtitle:category,gcmtype:"file",
+    gcmlimit:"20",prop:"imageinfo",iiprop:"url|extmetadata",iiurlwidth:"900",format:"json",origin:"*"
+  });
+  const response=await fetch(`https://commons.wikimedia.org/w/api.php?${params}`);
+  if(!response.ok) throw new Error(`Wikimedia Commons indisponible (${response.status})`);
+  const data=await response.json();
+  if(data.error) throw new Error(data.error.info);
+  return Object.values(data.query?.pages||{});
+}
+
+function licenseIsAllowed(info) {
+  const license=(info.extmetadata?.LicenseShortName?.value||"").toLowerCase();
+  return /^(cc by|cc0|public domain|pdm)/.test(license) ||
+    license.includes("creative commons") || license.includes("public domain");
+}
+
+async function processCommonsPreset(name,category) {
+  const pages=await fetchCommonsCategory(name);
+  let accepted=0;
+  for(const page of pages) {
+    if(accepted>=3) break;
+    const info=page.imageinfo?.[0];
+    if(!info || !licenseIsAllowed(info)) continue;
+    const title=page.title||"";
+    if(!/\.(jpg|jpeg|png|webp)$/i.test(title)) continue;
+    try {
+      const response=await fetch(info.thumburl||info.url);
+      if(!response.ok) continue;
+      const blob=await response.blob();
+      const file=new File([blob],title.replace(/^File:/,""),{type:blob.type||"image/jpeg"});
+      await addCandidate(file,name,category,{
+        licenseShortName:info.extmetadata?.LicenseShortName?.value||"Licence à vérifier",
+        descriptionUrl:info.descriptionurl||`https://commons.wikimedia.org/wiki/${encodeURIComponent(title)}`,
+        attribution:info.extmetadata?.Attribution?.value||null,
+        artist:info.extmetadata?.Artist?.value||null
+      });
+      accepted++;
+    } catch(e) { log(`✗ ${name} : ${e.message}`, "bad"); }
+  }
+  if(!accepted) log(`Aucun portrait exploitable validable pour ${name}.`, "bad");
+}
+
+$("go").addEventListener("click",async()=>{
+  const files=[...$("files").files];
+  if(!files.length) return log("Choisissez des fichiers locaux.","bad");
+  $("go").disabled=true;
+  try {
+    for(const [i,file] of files.entries()) {
+      $("validationSummary").textContent=`Analyse locale ${i+1}/${files.length}`;
+      try {
+        await addCandidate(file,nameOf(file),$("category").value);
+        log(`✓ Candidate locale : ${file.name}`,"ok");
+      } catch(e) { log(`✗ ${file.name} : ${e.message}`,"bad"); }
+    }
+  } finally { $("go").disabled=false; refreshSummary(); }
+});
+
+$("auto").addEventListener("click",async()=>{
+  $("auto").disabled=true;
+  const presets=$("presets").value.split(/\n/).map(v=>v.trim()).filter(Boolean);
+  try {
+    for(const line of presets) {
+      const separator=line.indexOf("|");
+      if(separator<0) continue;
+      const category=line.slice(0,separator).trim();
+      const name=line.slice(separator+1).trim();
+      if(!name) continue;
+      $("validationSummary").textContent=`Recherche Wikimedia : ${name}`;
+      try { await processCommonsPreset(name,category); }
+      catch(e) { log(`✗ ${name} : ${e.message}`,"bad"); }
+    }
+  } finally { $("auto").disabled=false; refreshSummary(); }
+});
+
+$("removeRejected").addEventListener("click",()=>{
+  for(const candidate of candidates.filter(c=>!c.approved)) candidate.card?.remove();
+  refreshSummary();
+});
+
+$("dl").addEventListener("click",()=>{
+  const entries=validatedEntries();
+  const blob=new Blob([JSON.stringify(entries,null,2)],{type:"application/json"});
+  const url=URL.createObjectURL(blob);
+  const a=Object.assign(document.createElement("a"),{href:url,download:"celebrities.json"});
+  document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+</script>
+</body>
+</html>

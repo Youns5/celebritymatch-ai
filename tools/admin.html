@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Administration — CelebrityMatch AI</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#11101f;color:#f5f4fb}
+main{max-width:1180px;margin:auto;padding:32px 20px}.top{display:flex;justify-content:space-between;align-items:center}.top a{color:#c9c2ff}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:24px 0}.card{border:1px solid #373550;border-radius:18px;padding:18px;background:#1a1830}
+.card strong{display:block;font-size:clamp(1.8rem,5vw,3.2rem);line-height:1}.card span{color:#aaa7c4;font-size:.82rem}.split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.panel{border:1px solid #373550;border-radius:18px;padding:18px;background:#17162a}button{border:0;border-radius:10px;padding:.7rem 1rem;background:#7164ef;color:#fff;font-weight:700;cursor:pointer}button.secondary{background:#302d4e}
+table{width:100%;border-collapse:collapse;font-size:.86rem}th,td{text-align:left;padding:.55rem;border-bottom:1px solid #373550}
+#log{max-height:260px;overflow:auto;white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#aaa7c4}
+@media(max-width:760px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.split{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><div><p style="color:#aaa7c4;margin:0">Base internationale</p><h1>Administration</h1></div><a href="../">Retour au site</a></div>
+  <div class="grid" id="metrics"></div>
+  <div class="split">
+    <section class="panel">
+      <h2>Importation</h2>
+      <p id="jobState">Chargement...</p>
+      <button id="start">Importer et préparer jusqu'à 1 000 portraits</button>
+      <button id="pause" class="secondary">Mettre en pause</button>
+      <button id="resume" class="secondary">Reprendre l'import</button>
+      <pre id="log"></pre>
+    </section>
+    <section class="panel">
+      <h2>Répartition</h2>
+      <table><thead><tr><th>Catégorie</th><th>Profils</th></tr></thead><tbody id="categories"></tbody></table>
+      <h2>Sources</h2>
+      <table><thead><tr><th>Source</th><th>Profils</th></tr></thead><tbody id="sources"></tbody></table>
+    </section>
+  </div>
+</main>
+<script type="module">
+async function api(path, options) {
+  const r=await fetch(path,options);
+  if(!r.ok) throw new Error((await r.json()).error||`${r.status}`);
+  return r.json();
+}
+async function refresh(){
+  const s=await api("/api/admin/stats");
+  const metrics=[
+    ["Personnalités découvertes",s.personalities_discovered],
+    ["Personnalités validées",s.personalities_validated],
+    ["Personnalités exploitables",s.personalities_exploitable],
+    ["Portraits trouvés",s.portraits_found],
+    ["Portraits validés",s.portraits_validated],
+    ["Portraits refusés",s.portraits_rejected],
+    ["Descripteurs générés",s.descriptors_generated],
+  ];
+  document.querySelector("#metrics").innerHTML=metrics.map(([label,value])=>`<article class="card"><strong>${value}</strong><span>${label}</span></article>`).join("");
+  document.querySelector("#categories").innerHTML=s.categories.map(r=>`<tr><td>${r.category}</td><td>${r.count}</td></tr>`).join("");
+  document.querySelector("#sources").innerHTML=s.sources.map(r=>`<tr><td>${r.source}</td><td>${r.count}</td></tr>`).join("");
+  const job=s.jobs[0];
+  document.querySelector("#jobState").textContent=job?`${job.source} · ${job.status} · curseur ${job.cursor||"0"} · ${job.imported_count} importés`:"Aucun job";
+  document.querySelector("#log").textContent=job?JSON.stringify(job,null,2):"";
+  document.querySelector("#start").disabled=s.personalities_discovered>=1000||job?.status==="running";
+  document.querySelector("#pause").disabled=job?.status!=="running";
+  document.querySelector("#resume").disabled=!job||job.status==="running"||job.status==="completed";
+}
+const reportError=error=>{document.querySelector("#log").textContent=error.message;};
+document.querySelector("#start").addEventListener("click",async()=>{try{await api("/api/import/start",{method:"POST"});await refresh();}catch(error){reportError(error);}});
+document.querySelector("#pause").addEventListener("click",async()=>{try{await api("/api/import/pause",{method:"POST"});await refresh();}catch(error){reportError(error);}});
+document.querySelector("#resume").addEventListener("click",async()=>{try{await api("/api/import/resume",{method:"POST"});await refresh();}catch(error){reportError(error);}});
+refresh().catch(e=>document.querySelector("#log").textContent=e.message);
+setInterval(refresh,5000);
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "name": "celebritymatch-ai",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "import:wikidata": "node tools/import-wikidata.mjs",
+    "import:batch": "node tools/import-batch.mjs",
+    "import:sparql": "node tools/import-sparql-bulk.mjs",
+    "enrich:portraits": "node tools/enrich-portraits.mjs",
+    "generate:descriptors": "node tools/generate-descriptors.mjs",
+    "test": "node tests/matching.test.mjs && node tests/database.test.mjs && node tests/detection-config.test.mjs && node tests/import-sparql-limit.test.mjs",
+    "test:server": "NODE_ENV=test CELEBRITY_DB=/tmp/celebritymatch-server-test.sqlite node tests/server.test.mjs && node tests/import-api.test.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.5.0"
+  },
+  "devDependencies": {
+    "@tensorflow/tfjs-node": "4.22.0",
+    "@vladmandic/face-api": "1.7.13",
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0"
+  }
+}
